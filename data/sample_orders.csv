@@ -1,0 +1,16 @@
+name,contact,address,lat,lng,date,slotStart
+Demo Customer 01,0000000001,Fictional Agra stop 01 (sample only),27.165,78.01,2026-12-20,09:00
+Demo Customer 02,0000000002,Fictional Agra stop 02 (sample only),27.168,78.012,2026-12-20,09:00
+Demo Customer 03,0000000003,Fictional Agra stop 03 (sample only),27.171,78.014,2026-12-20,09:00
+Demo Customer 04,0000000004,Fictional Agra stop 04 (sample only),27.174,78.016,2026-12-20,09:00
+Demo Customer 05,0000000005,Fictional Agra stop 05 (sample only),27.177,78.018,2026-12-20,09:00
+Demo Customer 06,0000000006,Fictional Agra stop 06 (sample only),27.18,78.01,2026-12-20,12:00
+Demo Customer 07,0000000007,Fictional Agra stop 07 (sample only),27.183,78.012,2026-12-20,12:00
+Demo Customer 08,0000000008,Fictional Agra stop 08 (sample only),27.186,78.014,2026-12-20,12:00
+Demo Customer 09,0000000009,Fictional Agra stop 09 (sample only),27.189,78.016,2026-12-20,12:00
+Demo Customer 10,0000000010,Fictional Agra stop 10 (sample only),27.192,78.018,2026-12-20,12:00
+Demo Customer 11,0000000011,Fictional Agra stop 11 (sample only),27.195,78.01,2026-12-20,15:00
+Demo Customer 12,0000000012,Fictional Agra stop 12 (sample only),27.198,78.012,2026-12-20,15:00
+Demo Customer 13,0000000013,Fictional Agra stop 13 (sample only),27.201,78.014,2026-12-20,15:00
+Demo Customer 14,0000000014,Fictional Agra stop 14 (sample only),27.204,78.016,2026-12-20,15:00
+Demo Customer 15,0000000015,Fictional Agra stop 15 (sample only),27.207,78.018,2026-12-20,15:00

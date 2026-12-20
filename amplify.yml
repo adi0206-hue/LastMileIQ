@@ -1,0 +1,19 @@
+# Set VITE_API_BASE_URL (the stack's ApiUrl output) and VITE_SHOW_DEMO_LOGIN=false in the Amplify app's environment variables.
+version: 1
+applications:
+  - appRoot: frontend
+    frontend:
+      phases:
+        preBuild:
+          commands:
+            - npm ci
+        build:
+          commands:
+            - npm run build
+      artifacts:
+        baseDirectory: dist
+        files:
+          - '**/*'
+      cache:
+        paths:
+          - node_modules/**/*

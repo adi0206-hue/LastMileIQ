@@ -1,0 +1,375 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: LastMileIQ - weather-aware last-mile delivery platform (API, DynamoDB, Cognito, Lambda risk, SQS/SNS/DLQ, CloudWatch)
+Parameters:
+  DefaultSlotCapacity:
+    Type: Number
+    Default: 8
+    MinValue: 1
+  TestEmailAddress:
+    Type: String
+    Default: ''
+    Description: Optional confirmed test email address for SNS notifications
+  AllowedOrigins:
+    Type: String
+    Default: 'http://localhost:5173'
+    Description: Comma-separated browser origins allowed by CORS (no trailing slash), e.g. your Amplify URL
+  AllowDemoForcedFailure:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Disabled by default; enables demo-only forced failure for SQS DLQ testing
+Conditions:
+  HasTestEmail: !Not [!Equals [!Ref TestEmailAddress, '']]
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 30
+    MemorySize: 256
+    Architectures: [x86_64]
+    Environment:
+      Variables:
+        ORDERS_TABLE: !Ref Orders
+        SLOTS_TABLE: !Ref Slots
+        EVENTS_TABLE: !Ref OrderEvents
+        FORECASTS_TABLE: !Ref Forecasts
+        DEFAULT_SLOT_CAPACITY: !Ref DefaultSlotCapacity
+Resources:
+  Orders:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: orderId, AttributeType: S}
+        - {AttributeName: date, AttributeType: S}
+        - {AttributeName: slotStart, AttributeType: S}
+        - {AttributeName: agentId, AttributeType: S}
+        - {AttributeName: status, AttributeType: S}
+      KeySchema:
+        - {AttributeName: orderId, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: DateSlotIndex
+          KeySchema:
+            - {AttributeName: date, KeyType: HASH}
+            - {AttributeName: slotStart, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+        - IndexName: AgentDateIndex
+          KeySchema:
+            - {AttributeName: agentId, KeyType: HASH}
+            - {AttributeName: date, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+        - IndexName: StatusDateIndex
+          KeySchema:
+            - {AttributeName: status, KeyType: HASH}
+            - {AttributeName: date, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+  Slots:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: date, AttributeType: S}
+        - {AttributeName: slotStart, AttributeType: S}
+      KeySchema:
+        - {AttributeName: date, KeyType: HASH}
+        - {AttributeName: slotStart, KeyType: RANGE}
+  OrderEvents:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: orderId, AttributeType: S}
+        - {AttributeName: eventId, AttributeType: S}
+      KeySchema:
+        - {AttributeName: orderId, KeyType: HASH}
+        - {AttributeName: eventId, KeyType: RANGE}
+  Forecasts:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: locationCell, AttributeType: S}
+        - {AttributeName: hour, AttributeType: S}
+      KeySchema:
+        - {AttributeName: locationCell, KeyType: HASH}
+        - {AttributeName: hour, KeyType: RANGE}
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+  Notifications:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: dedupeKey, AttributeType: S}
+        - {AttributeName: id, AttributeType: S}
+      KeySchema:
+        - {AttributeName: dedupeKey, KeyType: HASH}
+      GlobalSecondaryIndexes:
+        - IndexName: IdIndex
+          KeySchema:
+            - {AttributeName: id, KeyType: HASH}
+          Projection: {ProjectionType: ALL}
+  IdempotencyKeys:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: ownerRoute, AttributeType: S}
+        - {AttributeName: idempotencyKey, AttributeType: S}
+      KeySchema:
+        - {AttributeName: ownerRoute, KeyType: HASH}
+        - {AttributeName: idempotencyKey, KeyType: RANGE}
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${AWS::StackName}-users'
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: LastMileIQWeb
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+  OwnersGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: owner
+      UserPoolId: !Ref UserPool
+  AgentsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: agent
+      UserPoolId: !Ref UserPool
+  RouteCalculator:
+    Type: AWS::Location::RouteCalculator
+    Properties:
+      CalculatorName: !Sub '${AWS::StackName}-routes'
+      DataSource: Esri
+  DeliveryApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/src/
+      Handler: lambda_api.handler
+      Timeout: 29
+      MemorySize: 512
+      Description: LastMileIQ FastAPI backend (Cognito JWT verified in-app, DynamoDB storage)
+      Environment:
+        Variables:
+          APP_MODE: aws
+          AUTH_MODE: cognito
+          STORAGE_BACKEND: dynamodb
+          RISK_PROVIDER: aws
+          NOTIFICATION_PROVIDER: aws
+          ROUTE_PROVIDER: aws
+          ROUTE_CALCULATOR_NAME: !Ref RouteCalculator
+          ENABLE_AWS_CLOUDWATCH: 'true'
+          NOTIFICATIONS_TABLE: !Ref Notifications
+          IDEMPOTENCY_TABLE: !Ref IdempotencyKeys
+          COGNITO_USER_POOL_ID: !Ref UserPool
+          COGNITO_APP_CLIENT_ID: !Ref UserPoolClient
+          RISK_LAMBDA_FUNCTION_NAME: !Ref RiskEngineFunction
+          NOTIFICATION_QUEUE_URL: !Ref NotificationQueue
+          NOTIFICATION_DLQ_URL: !Ref NotificationDLQ
+          NOTIFICATION_DLQ_ALARM_NAME: !Sub '${AWS::StackName}-notification-dlq-alarm'
+          ALLOWED_ORIGINS: !Ref AllowedOrigins
+          ALLOW_DEMO_FORCED_FAILURE: !Ref AllowDemoForcedFailure
+      Policies:
+        - Statement:
+            - Sid: DynamoDbAccess
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+                - dynamodb:Query
+                - dynamodb:Scan
+                - dynamodb:ConditionCheckItem
+              Resource:
+                - !GetAtt Orders.Arn
+                - !Sub '${Orders.Arn}/index/*'
+                - !GetAtt Slots.Arn
+                - !GetAtt OrderEvents.Arn
+                - !GetAtt Forecasts.Arn
+                - !GetAtt Notifications.Arn
+                - !Sub '${Notifications.Arn}/index/*'
+                - !GetAtt IdempotencyKeys.Arn
+            - Sid: InvokeRiskLambda
+              Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !GetAtt RiskEngineFunction.Arn
+            - Sid: PublishNotifications
+              Effect: Allow
+              Action: [sqs:SendMessage, sqs:GetQueueAttributes]
+              Resource:
+                - !GetAtt NotificationQueue.Arn
+                - !GetAtt NotificationDLQ.Arn
+            - Sid: ReadAlarms
+              Effect: Allow
+              Action: cloudwatch:DescribeAlarms
+              Resource: '*'
+            - Sid: CalculateRoutes
+              Effect: Allow
+              Action: geo:CalculateRouteMatrix
+              Resource: !GetAtt RouteCalculator.Arn
+            - Sid: CognitoDirectory
+              Effect: Allow
+              Action:
+                - cognito-idp:AdminGetUser
+                - cognito-idp:AdminListGroupsForUser
+                - cognito-idp:ListUsers
+                - cognito-idp:ListUsersInGroup
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        Root:
+          Type: HttpApi
+          Properties: {ApiId: !Ref DeliveryApi, Path: /, Method: ANY}
+        Proxy:
+          Type: HttpApi
+          Properties: {ApiId: !Ref DeliveryApi, Path: '/{proxy+}', Method: ANY}
+  RiskEngineFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/src/
+      Handler: risk_lambda.lambda_handler
+      Timeout: 10
+      MemorySize: 128
+      Description: Deterministic weather-aware delivery risk scoring Lambda
+  NotificationDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${AWS::StackName}-notification-dlq'
+      MessageRetentionPeriod: 1209600
+  NotificationQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${AWS::StackName}-notification-queue'
+      VisibilityTimeout: 180
+      MessageRetentionPeriod: 345600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt NotificationDLQ.Arn
+        maxReceiveCount: 3
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${AWS::StackName}-notifications'
+  NotificationTestEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasTestEmail
+    Properties:
+      TopicArn: !Ref NotificationTopic
+      Protocol: email
+      Endpoint: !Ref TestEmailAddress
+  NotificationDedupe:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: dedupeKey, AttributeType: S}
+      KeySchema:
+        - {AttributeName: dedupeKey, KeyType: HASH}
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+  NotificationWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/src/
+      Handler: notification_lambda.lambda_handler
+      Timeout: 30
+      MemorySize: 128
+      Description: SQS-triggered notification worker publishing sanitized alerts to SNS
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref NotificationTopic
+          NOTIFICATION_DEDUPE_TABLE: !Ref NotificationDedupe
+          ALLOW_DEMO_FORCED_FAILURE: !Ref AllowDemoForcedFailure
+          FORCE_NOTIFICATION_FAILURE: 'false'
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [sns:Publish]
+              Resource: !Ref NotificationTopic
+            - Effect: Allow
+              Action: [dynamodb:PutItem]
+              Resource: !GetAtt NotificationDedupe.Arn
+      Events:
+        NotificationQueueEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt NotificationQueue.Arn
+            BatchSize: 10
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+  NotificationDLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-notification-dlq-alarm'
+      AlarmDescription: Alerts when any notification message is redriven to the SQS DLQ
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt NotificationDLQ.QueueName
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${DeliveryApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  ApiFunctionName:
+    Value: !Ref ApiFunction
+  NotificationsTable:
+    Value: !Ref Notifications
+  IdempotencyTable:
+    Value: !Ref IdempotencyKeys
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  OrdersTable:
+    Value: !Ref Orders
+  SlotsTable:
+    Value: !Ref Slots
+  EventsTable:
+    Value: !Ref OrderEvents
+  ForecastsTable:
+    Value: !Ref Forecasts
+  RiskEngineFunctionName:
+    Value: !Ref RiskEngineFunction
+  RiskEngineFunctionArn:
+    Value: !GetAtt RiskEngineFunction.Arn
+  NotificationQueueUrl:
+    Value: !Ref NotificationQueue
+  NotificationDLQUrl:
+    Value: !Ref NotificationDLQ
+  NotificationTopicArn:
+    Value: !Ref NotificationTopic
+  NotificationDLQAlarmName:
+    Value: !Ref NotificationDLQAlarm
+  NotificationWorkerFunctionName:
+    Value: !Ref NotificationWorkerFunction

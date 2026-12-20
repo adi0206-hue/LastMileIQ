@@ -1,0 +1,123 @@
+1
+00:00:00,250 --> 00:00:06,304
+Every winter, fog across North India makes last-mile deliveries late, risky, or impossible.
+
+2
+00:00:06,304 --> 00:00:11,825
+LastMileIQ predicts that risk, and helps businesses act before a delivery fails.
+
+3
+00:00:11,825 --> 00:00:14,753
+The app is live on AWS, hosted on Amplify.
+
+4
+00:00:14,753 --> 00:00:20,674
+Sign-in is handled by Amazon Cognito, with separate roles for owners and delivery agents.
+
+5
+00:00:21,274 --> 00:00:25,525
+As the owner, I import a day of fifteen sample deliveries in Agra.
+
+6
+00:00:25,525 --> 00:00:31,066
+The request goes through Amazon API Gateway, to our backend running on AWS Lambda.
+
+7
+00:00:31,666 --> 00:00:33,030
+And here is the proof.
+
+8
+00:00:33,030 --> 00:00:38,986
+This command queries Amazon DynamoDB directly, and the orders we just imported are stored there.
+
+9
+00:00:39,586 --> 00:00:41,955
+Next, we pull the live weather forecast.
+
+10
+00:00:41,955 --> 00:00:47,818
+Then we simulate dense fog, with one hundred and fifty metres of visibility, for the nine AM slot.
+
+11
+00:00:47,818 --> 00:00:55,162
+A separate Lambda function rescores every affected delivery, and the dashboard shows the high-risk orders, with the reasons.
+
+12
+00:00:55,762 --> 00:01:00,490
+For a high-risk order, the owner creates a secure, single-use link for the customer.
+
+13
+00:01:01,225 --> 00:01:02,905
+The customer needs no login.
+
+14
+00:01:02,905 --> 00:01:09,145
+They see slots ranked by visibility and capacity, choose a clearer one, and the delivery is rescheduled.
+
+15
+00:01:09,745 --> 00:01:13,884
+For route planning, we switch to another day of sample deliveries.
+
+16
+00:01:13,884 --> 00:01:16,893
+The owner assigns an agent, and plans the route.
+
+17
+00:01:16,893 --> 00:01:22,537
+Amazon Location Service provides real road distances, and the planner adds delays for fog.
+
+18
+00:01:24,378 --> 00:01:26,633
+This is the delivery agent's view.
+
+19
+00:01:26,633 --> 00:01:28,622
+Here, the agent loses network.
+
+20
+00:01:28,622 --> 00:01:33,596
+They can still mark an order as dispatched, and it is queued on the device.
+
+21
+00:01:33,596 --> 00:01:38,370
+When the connection returns, it syncs automatically, without duplicates.
+
+22
+00:01:38,970 --> 00:01:41,118
+High-risk alerts go to Amazon SQS.
+
+23
+00:01:41,118 --> 00:01:45,055
+A Lambda worker picks them up, and publishes them to Amazon SNS.
+
+24
+00:01:45,055 --> 00:01:49,410
+Failed messages go to a dead-letter queue, watched by a CloudWatch alarm.
+
+25
+00:01:50,010 --> 00:01:54,594
+These are the worker's real CloudWatch logs, showing alerts published to SNS.
+
+26
+00:01:55,194 --> 00:02:01,511
+The whole backend is defined in one AWS SAM template, and deployed as a single CloudFormation stack.
+
+27
+00:02:01,511 --> 00:02:03,306
+These are the live resources.
+
+28
+00:02:03,906 --> 00:02:07,771
+The health check confirms that every service is running on AWS.
+
+29
+00:02:07,771 --> 00:02:09,079
+This is LastMileIQ.
+
+30
+00:02:09,079 --> 00:02:11,635
+Safer, smarter deliveries, even in the fog.
+
+31
+00:02:11,635 --> 00:02:13,002
+Thank you for watching.
